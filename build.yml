@@ -1,0 +1,29 @@
+name: Build TrapVox (VST3)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: cmake -S . -B build -A x64 -DTRAPVOX_BUILD_TESTS=ON
+
+      - name: Build VST3 + DSP tests
+        run: cmake --build build --config Release --target TrapVox_VST3 TrapVoxDspTest --parallel
+
+      - name: Run DSP tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Upload VST3
+        uses: actions/upload-artifact@v4
+        with:
+          name: TrapVox-VST3-Windows
+          path: build/TrapVox_artefacts/Release/VST3/TrapVox.vst3
+          if-no-files-found: error
