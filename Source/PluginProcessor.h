@@ -39,10 +39,16 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
 
-    // Medidores (el editor los lee con exchange(0): "máximo desde la última lectura")
+    // Medidores. Los "max" se leen con exchange(0): máximo desde la última lectura.
     std::atomic<float> meterIn  { 0.0f };
     std::atomic<float> meterOut { 0.0f };
     std::atomic<float> meterGr  { 0.0f };
+
+    // Estado informativo (último valor)
+    std::atomic<float> infoAlignMs { 0.0f };
+    std::atomic<float> infoDetMidi { -1.0f };
+    std::atomic<float> infoTgtMidi { -1.0f };
+    std::atomic<bool>  infoGuide   { false };
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -51,13 +57,15 @@ private:
 
     struct Raw
     {
-        std::atomic<float> *inGain, *hpf, *deess, *comp, *punch, *mud, *body, *presence, *air,
-                           *drive, *doubler, *dlyMix, *dlyDiv, *dlyFb, *dlyPing,
+        std::atomic<float> *inGain, *hpf, *deess, *comp, *punch, *smash, *mud, *body, *presence, *air, *bright,
+                           *drive, *crisp, *crispFreq, *crispColor, *doubler,
+                           *tuneKey, *tuneScale, *tuneSpeed, *tuneAmt, *alignOn,
+                           *dlyMix, *dlyDiv, *dlyFb, *dlyPing,
                            *rvbMix, *rvbSize, *rvbDamp, *rvbPre, *duck, *limiter, *outGain;
     } raw {};
 
     tv::VocalChain chain;
-    std::vector<float> scratchR;
+    std::vector<float> scratchR, guideBuf;
     int currentProgram = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrapVoxAudioProcessor)

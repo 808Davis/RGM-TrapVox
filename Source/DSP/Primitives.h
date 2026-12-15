@@ -147,6 +147,21 @@ public:
         return buf[(size_t) i0] * (1.0f - frac) + buf[(size_t) i1] * frac;
     }
 
+    // Interpolación cúbica (Catmull-Rom). Requiere d >= 2.
+    float readCubic (float d) const noexcept
+    {
+        const int   di = (int) d;
+        const float f  = d - (float) di;
+        const float y0 = buf[(size_t) ((w - di + 1) & mask)];
+        const float y1 = buf[(size_t) ((w - di)     & mask)];
+        const float y2 = buf[(size_t) ((w - di - 1) & mask)];
+        const float y3 = buf[(size_t) ((w - di - 2) & mask)];
+        const float c1 = 0.5f * (y2 - y0);
+        const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+        const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+        return ((c3 * f + c2) * f + c1) * f + y1;
+    }
+
 private:
     std::vector<float> buf;
     int mask = 3;

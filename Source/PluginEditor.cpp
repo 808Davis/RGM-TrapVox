@@ -1,5 +1,25 @@
 #include "PluginEditor.h"
 
+namespace
+{
+    juce::String noteName (float midi)
+    {
+        static const char* names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        const int n = juce::roundToInt (midi);
+        return juce::String (names[((n % 12) + 12) % 12]) + juce::String (n / 12 - 1);
+    }
+
+    void styleSmallLabel (juce::Label& l, const juce::String& text, float size, juce::Colour c,
+                          juce::Justification j = juce::Justification::centred)
+    {
+        l.setText (text, juce::dontSendNotification);
+        l.setJustificationType (j);
+        l.setFont (juce::Font (juce::FontOptions (size)));
+        l.setColour (juce::Label::textColourId, c);
+        l.setInterceptsMouseClicks (false, false);
+    }
+}
+
 //==============================================================================
 // LookAndFeel
 //==============================================================================
@@ -70,7 +90,7 @@ void TrapVoxLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int 
 void TrapVoxLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& b, bool highlighted, bool)
 {
     auto r = b.getLocalBounds().toFloat();
-    const float h = 18.0f, w = 34.0f;
+    const float h = 18.0f, w = 32.0f;
     auto pill = juce::Rectangle<float> (r.getX() + 2.0f, r.getCentreY() - h * 0.5f, w, h);
     const bool on = b.getToggleState();
 
@@ -88,9 +108,9 @@ void TrapVoxLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton
     g.fillEllipse (cx, pill.getY() + 3.0f, d, d);
 
     g.setColour (on ? ui::text : ui::dim);
-    g.setFont (juce::Font (juce::FontOptions (13.0f)));
-    g.drawText (b.getButtonText(), (int) (pill.getRight() + 8.0f), 0,
-                b.getWidth() - (int) (pill.getRight() + 8.0f), b.getHeight(), juce::Justification::centredLeft);
+    g.setFont (juce::Font (juce::FontOptions (12.5f)));
+    const int tx = (int) (pill.getRight() + 6.0f);
+    g.drawText (b.getButtonText(), tx, 0, b.getWidth() - tx, b.getHeight(), juce::Justification::centredLeft, false);
 }
 
 //==============================================================================
@@ -105,11 +125,7 @@ Knob::Knob (juce::AudioProcessorValueTreeState& apvts, const juce::String& param
     slider.setMouseDragSensitivity (180);
     addAndMakeVisible (slider);
 
-    label.setText (name, juce::dontSendNotification);
-    label.setJustificationType (juce::Justification::centred);
-    label.setFont (juce::Font (juce::FontOptions (12.5f)));
-    label.setColour (juce::Label::textColourId, ui::dim);
-    label.setInterceptsMouseClicks (false, false);
+    styleSmallLabel (label, name, 12.5f, ui::dim);
     addAndMakeVisible (label);
 
     attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (apvts, paramId, slider);
@@ -123,14 +139,71 @@ void Knob::resized()
 }
 
 //==============================================================================
+// TuneExtras
+//==============================================================================
+TuneExtras::TuneExtras (juce::AudioProcessorValueTreeState& apvts)
+{
+    styleSmallLabel (keyLabel,   "Key",   12.5f, ui::dim);
+    styleSmallLabel (scaleLabel, "Scale", 12.5f, ui::dim);
+    styleSmallLabel (readout,    "--",    12.5f, ui::accent2);
+    addAndMakeVisible (keyLabel);
+    addAndMakeVisible (scaleLabel);
+    addAndMakeVisible (readout);
+
+    keyBox.addItemList ({ "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" }, 1);
+    scaleBox.addItemList ({ "Chromatic", "Major", "Minor", "Minor Pent.", "Major Pent.", "Harm. Minor" }, 1);
+    addAndMakeVisible (keyBox);
+    addAndMakeVisible (scaleBox);
+
+    keyAttach   = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, ids::tuneKey, keyBox);
+    scaleAttach = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (apvts, ids::tuneScale, scaleBox);
+}
+
+void TuneExtras::resized()
+{
+    auto b = getLocalBounds().reduced (4, 0);
+    keyLabel.setBounds (b.removeFromTop (16));
+    keyBox.setBounds (b.removeFromTop (26));
+    b.removeFromTop (6);
+    scaleLabel.setBounds (b.removeFromTop (16));
+    scaleBox.setBounds (b.removeFromTop (26));
+    b.removeFromTop (8);
+    readout.setBounds (b.removeFromTop (20));
+}
+
+//==============================================================================
+// AlignExtras
+//==============================================================================
+AlignExtras::AlignExtras (juce::AudioProcessorValueTreeState& apvts)
+{
+    styleSmallLabel (caption, "Sync to guide (sidechain)", 11.0f, ui::dim);
+    styleSmallLabel (info1, "No sidechain", 12.0f, ui::dim);
+    styleSmallLabel (info2, "", 12.0f, ui::accent2);
+    addAndMakeVisible (caption);
+    addAndMakeVisible (toggle);
+    addAndMakeVisible (info1);
+    addAndMakeVisible (info2);
+    attach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (apvts, ids::alignOn, toggle);
+}
+
+void AlignExtras::resized()
+{
+    auto b = getLocalBounds().reduced (4, 0);
+    b.removeFromTop (14);
+    toggle.setBounds (b.removeFromTop (26));
+    b.removeFromTop (8);
+    caption.setBounds (b.removeFromTop (16));
+    b.removeFromTop (14);
+    info1.setBounds (b.removeFromTop (18));
+    info2.setBounds (b.removeFromTop (18));
+}
+
+//==============================================================================
 // DelayExtras
 //==============================================================================
 DelayExtras::DelayExtras (juce::AudioProcessorValueTreeState& apvts)
 {
-    timeLabel.setText ("Time", juce::dontSendNotification);
-    timeLabel.setJustificationType (juce::Justification::centred);
-    timeLabel.setFont (juce::Font (juce::FontOptions (12.5f)));
-    timeLabel.setColour (juce::Label::textColourId, ui::dim);
+    styleSmallLabel (timeLabel, "Time", 12.5f, ui::dim);
     addAndMakeVisible (timeLabel);
 
     timeBox.addItemList ({ "1/16", "1/8T", "1/8", "1/8 dotted", "1/4", "1/4 dotted", "1/2" }, 1);
@@ -189,48 +262,58 @@ void Meter::paint (juce::Graphics& g)
 //==============================================================================
 TrapVoxAudioProcessorEditor::TrapVoxAudioProcessorEditor (TrapVoxAudioProcessor& p)
     : AudioProcessorEditor (&p), proc (p),
-      hpf      (p.apvts, ids::hpf,      "High-Pass"),
-      deess    (p.apvts, ids::deess,    "De-Ess"),
-      comp     (p.apvts, ids::comp,     "Compress"),
-      punch    (p.apvts, ids::punch,    "Punch"),
-      mud      (p.apvts, ids::mud,      "Mud Cut"),
-      body     (p.apvts, ids::body,     "Body"),
-      presence (p.apvts, ids::presence, "Presence"),
-      air      (p.apvts, ids::air,      "Air"),
-      drive    (p.apvts, ids::drive,    "Drive"),
-      doubler  (p.apvts, ids::doubler,  "Double"),
-      dlyMix   (p.apvts, ids::dlyMix,   "Mix"),
-      dlyFb    (p.apvts, ids::dlyFb,    "Feedback"),
-      rvbMix   (p.apvts, ids::rvbMix,   "Mix"),
-      rvbSize  (p.apvts, ids::rvbSize,  "Size"),
-      rvbDamp  (p.apvts, ids::rvbDamp,  "Damp"),
-      rvbPre   (p.apvts, ids::rvbPre,   "Pre-Delay"),
-      duck     (p.apvts, ids::duck,     "FX Duck"),
-      outGain  (p.apvts, ids::outGain,  "Output"),
+      hpf       (p.apvts, ids::hpf,       "High-Pass"),
+      deess     (p.apvts, ids::deess,     "De-Ess"),
+      tuneSpeed (p.apvts, ids::tuneSpeed, "Speed"),
+      tuneAmt   (p.apvts, ids::tuneAmt,   "Amount"),
+      comp      (p.apvts, ids::comp,      "Compress"),
+      punch     (p.apvts, ids::punch,     "Punch"),
+      smash     (p.apvts, ids::smash,     "Smash"),
+      mud       (p.apvts, ids::mud,       "Mud Cut"),
+      body      (p.apvts, ids::body,      "Body"),
+      presence  (p.apvts, ids::presence,  "Presence"),
+      air       (p.apvts, ids::air,       "Air"),
+      bright    (p.apvts, ids::bright,    "Bright"),
+      drive     (p.apvts, ids::drive,     "Drive"),
+      crisp     (p.apvts, ids::crisp,     "Crisp"),
+      crispFreq (p.apvts, ids::crispFreq, "Crisp Freq"),
+      crispColor (p.apvts, ids::crispColor, "Color"),
+      doubler   (p.apvts, ids::doubler,   "Double"),
+      dlyMix    (p.apvts, ids::dlyMix,    "Mix"),
+      dlyFb     (p.apvts, ids::dlyFb,     "Feedback"),
+      rvbMix    (p.apvts, ids::rvbMix,    "Mix"),
+      rvbSize   (p.apvts, ids::rvbSize,   "Size"),
+      rvbDamp   (p.apvts, ids::rvbDamp,   "Damp"),
+      rvbPre    (p.apvts, ids::rvbPre,    "Pre-Delay"),
+      duck      (p.apvts, ids::duck,      "FX Duck"),
+      outGain   (p.apvts, ids::outGain,   "Output"),
+      tuneExtras (p.apvts),
+      alignExtras (p.apvts),
       delayExtras (p.apvts)
 {
     setLookAndFeel (&laf);
 
     for (juce::Component* c : std::initializer_list<juce::Component*> {
-             &hpf, &deess, &comp, &punch, &mud, &body, &presence, &air, &drive, &doubler,
-             &dlyMix, &dlyFb, &delayExtras, &rvbMix, &rvbSize, &rvbDamp, &rvbPre, &duck, &outGain,
+             &hpf, &deess, &tuneExtras, &tuneSpeed, &tuneAmt, &comp, &punch, &smash,
+             &mud, &body, &presence, &air, &bright, &drive, &crisp, &crispFreq, &crispColor,
+             &doubler, &alignExtras, &dlyMix, &dlyFb, &delayExtras,
+             &rvbMix, &rvbSize, &rvbDamp, &rvbPre, &duck, &outGain,
              &limiter, &meterIn, &meterGr, &meterOut, &presetBox, &presetLabel })
         addAndMakeVisible (c);
 
     limiterAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (p.apvts, ids::limiter, limiter);
 
-    secClean.items  = { &hpf, &deess };
-    secDyn.items    = { &comp, &punch };
-    secTone.items   = { &mud, &body, &presence, &air };
-    secChar.items   = { &drive, &doubler };
-    secDelay.items  = { &dlyMix, &dlyFb, &delayExtras };
-    secReverb.items = { &rvbMix, &rvbSize, &rvbDamp, &rvbPre };
+    secClean.items   = { &hpf, &deess };
+    secTune.items    = { &tuneExtras, &tuneSpeed, &tuneAmt };
+    secDyn.items     = { &comp, &punch, &smash };
+    secTone.items    = { &mud, &body, &presence, &air, &bright };
+    secExciter.items = { &drive, &crisp, &crispFreq, &crispColor };
+    secVoices.items  = { &doubler, &alignExtras };
+    secDelay.items   = { &dlyMix, &dlyFb, &delayExtras };
+    secReverb.items  = { &rvbMix, &rvbSize, &rvbDamp, &rvbPre };
 
     // Presets
-    presetLabel.setText ("PRESET", juce::dontSendNotification);
-    presetLabel.setFont (juce::Font (juce::FontOptions (11.0f)));
-    presetLabel.setColour (juce::Label::textColourId, ui::dim);
-    presetLabel.setJustificationType (juce::Justification::centredRight);
+    styleSmallLabel (presetLabel, "PRESET", 11.0f, ui::dim, juce::Justification::centredRight);
 
     for (int i = 0; i < proc.getNumPrograms(); ++i)
         presetBox.addItem (proc.getProgramName (i), i + 1);
@@ -241,7 +324,7 @@ TrapVoxAudioProcessorEditor::TrapVoxAudioProcessorEditor (TrapVoxAudioProcessor&
         if (idx >= 0) proc.setCurrentProgram (idx);
     };
 
-    setSize (1000, 540);
+    setSize (1200, 700);
     setResizable (false, false);
     startTimerHz (30);
 }
@@ -267,6 +350,15 @@ void TrapVoxAudioProcessorEditor::timerCallback()
     meterIn.setValue (dbIn);
     meterOut.setValue (dbOut);
     meterGr.setValue (grDb);
+
+    // Lecturas de afinación y alineación
+    const float det = proc.infoDetMidi.load();
+    const float tgt = proc.infoTgtMidi.load();
+    tuneExtras.setReadout (det < 0.0f ? juce::String ("--") : noteName (det) + "  >  " + noteName (tgt));
+
+    const bool guide = proc.infoGuide.load();
+    alignExtras.setReadout (guide ? "Guide: OK" : "No sidechain",
+                            guide ? juce::String (proc.infoAlignMs.load(), 1) + " ms shift" : juce::String());
 }
 
 void TrapVoxAudioProcessorEditor::paint (juce::Graphics& g)
@@ -280,10 +372,11 @@ void TrapVoxAudioProcessorEditor::paint (juce::Graphics& g)
     g.drawText ("TRAPVOX", titleArea.withHeight (36), juce::Justification::centredLeft);
     g.setColour (ui::accent);
     g.setFont (juce::Font (juce::FontOptions (12.0f)));
-    g.drawText ("VOCAL CHAIN  ·  clean · punch · tone · fx", titleArea.withTrimmedTop (34), juce::Justification::topLeft);
+    g.drawText ("VOCAL CHAIN  -  tune - clean - punch - crisp - fx", titleArea.withTrimmedTop (34),
+                juce::Justification::topLeft);
 
     // Tarjetas
-    for (auto* s : { &secClean, &secDyn, &secTone, &secChar, &secDelay, &secReverb, &secOut })
+    for (auto* s : { &secClean, &secTune, &secDyn, &secTone, &secExciter, &secVoices, &secDelay, &secReverb, &secOut })
     {
         auto a = s->area.toFloat();
         g.setColour (ui::card);
@@ -328,7 +421,7 @@ void TrapVoxAudioProcessorEditor::resized()
     auto area = getLocalBounds().reduced (16);
 
     auto header = area.removeFromTop (60);
-    titleArea = header.removeFromLeft (360);
+    titleArea = header.removeFromLeft (440);
     auto presetArea = header.removeFromRight (330).withSizeKeepingCentre (330, 30);
     presetLabel.setBounds (presetArea.removeFromLeft (70));
     presetArea.removeFromLeft (8);
@@ -336,19 +429,19 @@ void TrapVoxAudioProcessorEditor::resized()
 
     area.removeFromTop (6);
 
-    // Panel de salida a la derecha
+    // Panel de salida a la derecha (ocupa las 3 filas)
     auto right = area.removeFromRight (176);
     area.removeFromRight (10);
     secOut.area = right;
     {
         auto inner = right.withTrimmedTop (30).reduced (10, 4);
-        auto meters = inner.removeFromTop (170);
+        auto meters = inner.removeFromTop (juce::jmax (150, inner.getHeight() - 190));
         const int mw = meters.getWidth() / 3;
         meterIn.setBounds  (meters.removeFromLeft (mw));
         meterGr.setBounds  (meters.removeFromLeft (mw));
         meterOut.setBounds (meters);
 
-        inner.removeFromTop (4);
+        inner.removeFromTop (6);
         auto knobs = inner.removeFromTop (118);
         duck.setBounds (knobs.removeFromLeft (knobs.getWidth() / 2));
         outGain.setBounds (knobs);
@@ -357,13 +450,16 @@ void TrapVoxAudioProcessorEditor::resized()
         limiter.setBounds (inner.removeFromTop (26));
     }
 
-    // Dos filas de secciones
+    // Tres filas de secciones
     const int rowGap = 10;
-    const int rowH = (area.getHeight() - rowGap) / 2;
+    const int rowH = (area.getHeight() - 2 * rowGap) / 3;
     auto row1 = area.removeFromTop (rowH);
     area.removeFromTop (rowGap);
-    auto row2 = area;
+    auto row2 = area.removeFromTop (rowH);
+    area.removeFromTop (rowGap);
+    auto row3 = area;
 
-    layoutRow (row1, { &secClean, &secDyn, &secTone });
-    layoutRow (row2, { &secChar, &secDelay, &secReverb });
+    layoutRow (row1, { &secClean, &secTune, &secDyn });
+    layoutRow (row2, { &secTone, &secExciter, &secVoices });
+    layoutRow (row3, { &secDelay, &secReverb });
 }

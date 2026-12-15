@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.22)
 # en cualquier PC sin instalar los "Visual C++ Redistributable".
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>" CACHE STRING "")
 
-project(TrapVox VERSION 0.1.0 LANGUAGES C CXX)
+project(TrapVox VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,19 +13,34 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 option(TRAPVOX_BUILD_TESTS "Compilar las pruebas offline del DSP (sin JUCE)" OFF)
 option(TRAPVOX_BUILD_PLUGIN "Compilar el plugin (descarga JUCE)" ON)
 
+set(TRAPVOX_DSP_SOURCES
+    Source/DSP/VocalChain.cpp
+    Source/DSP/PitchCorrector.cpp
+    Source/DSP/VoiceAligner.cpp)
+
 # ---------------------------------------------------------------------------
 # Pruebas del DSP (C++ estándar, sin dependencias)
 # ---------------------------------------------------------------------------
 if(TRAPVOX_BUILD_TESTS)
     enable_testing()
-    add_executable(TrapVoxDspTest
-        Tests/ChainTest.cpp
-        Source/DSP/VocalChain.cpp)
-    target_include_directories(TrapVoxDspTest PRIVATE Source)
-    if(MSVC)
-        target_compile_options(TrapVoxDspTest PRIVATE /W3 /O2)
-    endif()
-    add_test(NAME dsp COMMAND TrapVoxDspTest)
+
+    add_executable(TrapVoxDspTest Tests/ChainTest.cpp ${TRAPVOX_DSP_SOURCES})
+    add_executable(TrapVoxPitchTest Tests/PitchTest.cpp Source/DSP/PitchCorrector.cpp)
+    add_executable(TrapVoxAlignTest Tests/AlignTest.cpp Source/DSP/VoiceAligner.cpp)
+
+    # Construir TrapVoxDspTest construye también las otras dos (el workflow no cambia)
+    add_dependencies(TrapVoxDspTest TrapVoxPitchTest TrapVoxAlignTest)
+
+    foreach(t TrapVoxDspTest TrapVoxPitchTest TrapVoxAlignTest)
+        target_include_directories(${t} PRIVATE Source)
+        if(MSVC)
+            target_compile_options(${t} PRIVATE /W3 /O2 /utf-8)
+        endif()
+    endforeach()
+
+    add_test(NAME dsp   COMMAND TrapVoxDspTest)
+    add_test(NAME pitch COMMAND TrapVoxPitchTest)
+    add_test(NAME align COMMAND TrapVoxAlignTest)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -55,9 +70,12 @@ if(TRAPVOX_BUILD_PLUGIN)
     target_sources(TrapVox PRIVATE
         Source/PluginProcessor.cpp
         Source/PluginEditor.cpp
-        Source/DSP/VocalChain.cpp)
+        ${TRAPVOX_DSP_SOURCES})
 
     target_include_directories(TrapVox PRIVATE Source)
+
+    # MSVC: leer el código fuente como UTF-8 (evita caracteres rotos en textos)
+    target_compile_options(TrapVox PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
 
     target_compile_definitions(TrapVox PUBLIC
         JUCE_WEB_BROWSER=0

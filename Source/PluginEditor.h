@@ -49,6 +49,38 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
 };
 
+// Dos selectores (tonalidad y escala) y lectura de la nota detectada.
+class TuneExtras : public juce::Component
+{
+public:
+    explicit TuneExtras (juce::AudioProcessorValueTreeState& apvts);
+    void resized() override;
+    void setReadout (const juce::String& s) { readout.setText (s, juce::dontSendNotification); }
+
+private:
+    juce::Label keyLabel, scaleLabel, readout;
+    juce::ComboBox keyBox, scaleBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> keyAttach, scaleAttach;
+};
+
+// Interruptor de alineación y lecturas (sidechain, desplazamiento).
+class AlignExtras : public juce::Component
+{
+public:
+    explicit AlignExtras (juce::AudioProcessorValueTreeState& apvts);
+    void resized() override;
+    void setReadout (const juce::String& line1, const juce::String& line2)
+    {
+        info1.setText (line1, juce::dontSendNotification);
+        info2.setText (line2, juce::dontSendNotification);
+    }
+
+private:
+    juce::ToggleButton toggle { "Align" };
+    juce::Label info1, info2, caption;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attach;
+};
+
 // Selector de tiempo del delay + interruptor ping-pong.
 class DelayExtras : public juce::Component
 {
@@ -109,8 +141,11 @@ private:
     juce::ComboBox presetBox;
     juce::Label presetLabel;
 
-    Knob hpf, deess, comp, punch, mud, body, presence, air, drive, doubler,
+    Knob hpf, deess, tuneSpeed, tuneAmt, comp, punch, smash, mud, body, presence, air, bright,
+         drive, crisp, crispFreq, crispColor, doubler,
          dlyMix, dlyFb, rvbMix, rvbSize, rvbDamp, rvbPre, duck, outGain;
+    TuneExtras  tuneExtras;
+    AlignExtras alignExtras;
     DelayExtras delayExtras;
     juce::ToggleButton limiter { "Limiter" };
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> limiterAttach;
@@ -120,9 +155,9 @@ private:
     Meter meterOut { "OUT", false };
     float dbIn = -60.0f, dbOut = -60.0f, grDb = 0.0f;
 
-    Section secClean   { "CLEAN" },     secDyn   { "DYNAMICS" }, secTone   { "TONE" },
-            secChar    { "CHARACTER" }, secDelay { "DELAY" },    secReverb { "REVERB" },
-            secOut     { "OUTPUT" };
+    Section secClean  { "CLEAN" },    secTune   { "TUNE" },     secDyn    { "DYNAMICS" },
+            secTone   { "TONE" },     secExciter { "EXCITER" }, secVoices { "VOICES" },
+            secDelay  { "DELAY" },    secReverb { "REVERB" },   secOut    { "OUTPUT" };
 
     juce::Rectangle<int> titleArea;
 

@@ -9,9 +9,12 @@ void VocalChain::prepare (double sampleRate)
     chunkSmooth = 1.0f - std::exp (-(float) kChunk / (float) (sr * 0.015));
 
     comp.prepare (sr);
+    smashComp.prepare (sr);
     limiter.prepare (sr);
     delay.prepare (sr);
     reverb.prepare (sr);
+    tune.prepare (sr);
+    align.prepare (sr);
     dbl.prepare ((int) (0.05 * sr));
     pre.prepare ((int) (0.13 * sr));
 
@@ -27,8 +30,12 @@ void VocalChain::prepare (double sampleRate)
     {
         dc[c].setHighPass (sr, 15.0);
         deLp[c].setLowPass (sr, 5500.0);
+        exLim[c].setLowPass (sr, 17000.0);
     }
     rvHp.setHighPass (sr, 200.0);
+
+    // Smash: compresión muy fuerte y rápida (solo para mezclar en paralelo)
+    smashComp.setParams (-38.0f, 10.0f, 0.4f, 70.0f, 6.0f, 14.0f);
 
     reset();
 }
@@ -37,22 +44,28 @@ void VocalChain::reset()
 {
     for (int c = 0; c < 2; ++c)
     {
-        hpf[c].reset(); mudF[c].reset(); bodyF[c].reset(); presF[c].reset();
-        airF[c].reset(); dc[c].reset(); deLp[c].reset(); sat[c].reset();
+        hpf[c].reset(); mudF[c].reset(); bodyF[c].reset(); presF[c].reset(); airF[c].reset();
+        brightHi[c].reset(); brightLo[c].reset(); dc[c].reset(); deLp[c].reset();
+        exLp[c].reset(); exHp[c].reset(); exLim[c].reset();
+        sat[c].reset(); exTube[c].reset(); exTrans[c].reset();
     }
     rvHp.reset();
     comp.reset();
+    smashComp.reset();
     limiter.reset();
     delay.reset();
     reverb.reset();
+    tune.reset();
+    align.reset();
     dbl.clear();
     pre.clear();
 
     deEnv = duckEnv = 0.0f;
     lfoA = 0.0f; lfoB = 0.37f;
 
-    for (Sm* s : { &sHpf, &sComp, &sPunch, &sMud, &sBody, &sPres, &sAir, &sDeess, &sFb,
-                   &sRvbSize, &sRvbDamp, &sRvbPre, &sIn, &sOut, &sDrive, &sDbl, &sDly, &sRvb, &sDuck })
+    for (Sm* s : { &sHpf, &sComp, &sPunch, &sMud, &sBody, &sPres, &sAir, &sBright, &sDeess, &sFb,
+                   &sRvbSize, &sRvbDamp, &sRvbPre, &sIn, &sOut, &sDrive, &sDbl, &sDly, &sRvb, &sDuck,
+                   &sCrisp, &sCrispF, &sColor, &sSmash, &sTuneSpeed, &sTuneAmt })
         s->init = false;
 
     first = true;
@@ -72,6 +85,10 @@ void VocalChain::updateChunk (const VocalParams& p)
     // HPF
     hpf[0].setHighPass (sr, smooth (sHpf, p.hpfHz));
     hpf[1].copyCoefficientsFrom (hpf[0]);
+
+    // Afinación / alineación
+    tune.setParams (p.tuneKey, p.tuneScale, smooth (sTuneSpeed, p.tuneSpeed), smooth (sTuneAmt, p.tuneAmount));
+    align.setEnabled (p.alignOn);
 
     // Compresor (macro)
     {
@@ -94,6 +111,25 @@ void VocalChain::updateChunk (const VocalParams& p)
     airF[0].setHighShelf (sr, 11000.0, (double) smooth (sAir, p.airDb));
     airF[1].copyCoefficientsFrom (airF[0]);
 
+    // Bright: inclinación espectral (agudos arriba, bajo-medios un poco abajo)
+    {
+        const double b = (double) smooth (sBright, p.bright);
+        brightHi[0].setHighShelf (sr, 5000.0, 7.0 * b);
+        brightHi[1].copyCoefficientsFrom (brightHi[0]);
+        brightLo[0].setLowShelf (sr, 300.0, -2.0 * b);
+        brightLo[1].copyCoefficientsFrom (brightLo[0]);
+    }
+
+    // Crisp (excitador): banda alta -> saturación -> solo armónicos agudos
+    {
+        const float f = smooth (sCrispF, p.crispFreq);
+        exLp[0].setLowPass (sr, (double) f);
+        exLp[1].copyCoefficientsFrom (exLp[0]);
+        exHp[0].setHighPass (sr, (double) f * 0.6);
+        exHp[1].copyCoefficientsFrom (exHp[0]);
+        crispColorNow = smooth (sColor, p.crispColor);
+    }
+
     // De-esser
     {
         const float a = smooth (sDeess, p.deess);
@@ -106,6 +142,8 @@ void VocalChain::updateChunk (const VocalParams& p)
     cur.out   = dbToGain (smooth (sOut, p.outGainDb));
     cur.drive = smooth (sDrive, p.drive);
     cur.dbl   = smooth (sDbl,   p.doubler);
+    cur.crisp = smooth (sCrisp, p.crisp);
+    cur.smash = smooth (sSmash, p.smash);
     const float dm = smooth (sDly, p.dlyMix);
     const float rm = smooth (sRvb, p.rvbMix);
     cur.dly   = dm * dm;
@@ -124,25 +162,33 @@ void VocalChain::updateChunk (const VocalParams& p)
     preSamp = clampf (smooth (sRvbPre, p.rvbPreMs) * 0.001f * srF, 2.0f, 0.125f * srF);
 }
 
-void VocalChain::processChunk (float* l, float* r, int len, const VocalParams& p, BlockMeters& m)
+void VocalChain::processChunk (float* l, float* r, const float* guide, int len, const VocalParams& p,
+                               BlockMeters& m)
 {
     const float invLen = 1.0f / (float) len;
     const bool  ping   = p.dlyPingPong;
     const float srF    = (float) sr;
+    static const float tanhBias = std::tanh (0.5f);
 
     for (int i = 0; i < len; ++i)
     {
-        const float t     = (float) (i + 1) * invLen;
-        const float gIn   = lerpf (prev.in,    cur.in,    t);
-        const float gOut  = lerpf (prev.out,   cur.out,   t);
-        const float gDrv  = lerpf (prev.drive, cur.drive, t);
-        const float gDbl  = lerpf (prev.dbl,   cur.dbl,   t);
-        const float gDly  = lerpf (prev.dly,   cur.dly,   t);
-        const float gRvb  = lerpf (prev.rvb,   cur.rvb,   t);
-        const float gDuck = lerpf (prev.duck,  cur.duck,  t);
+        const float t      = (float) (i + 1) * invLen;
+        const float gIn    = lerpf (prev.in,    cur.in,    t);
+        const float gOut   = lerpf (prev.out,   cur.out,   t);
+        const float gDrv   = lerpf (prev.drive, cur.drive, t);
+        const float gDbl   = lerpf (prev.dbl,   cur.dbl,   t);
+        const float gDly   = lerpf (prev.dly,   cur.dly,   t);
+        const float gRvb   = lerpf (prev.rvb,   cur.rvb,   t);
+        const float gDuck  = lerpf (prev.duck,  cur.duck,  t);
+        const float gCrisp = lerpf (prev.crisp, cur.crisp, t);
+        const float gSmash = lerpf (prev.smash, cur.smash, t);
 
         float xl = l[i], xr = r[i];
         m.inPeak = std::max (m.inPeak, std::max (std::fabs (xl), std::fabs (xr)));
+
+        // 0) Alineación con la guía (retardo variable)
+        align.process (xl, xr, guide != nullptr ? guide[i] : 0.0f);
+
         xl *= gIn;
         xr *= gIn;
 
@@ -150,7 +196,10 @@ void VocalChain::processChunk (float* l, float* r, int len, const VocalParams& p
         xl = hpf[0].process (xl);
         xr = hpf[1].process (xr);
 
-        // 2) Compresor (detector enlazado)
+        // 2) Afinación (latencia fija)
+        tune.process (xl, xr);
+
+        // 3) Compresor (detector enlazado)
         {
             const float g = comp.process (std::max (std::fabs (xl), std::fabs (xr)));
             xl *= g;
@@ -158,11 +207,13 @@ void VocalChain::processChunk (float* l, float* r, int len, const VocalParams& p
             m.maxGrDb = std::max (m.maxGrDb, comp.getGrDb());
         }
 
-        // 3) EQ
+        // 4) EQ + Bright
         xl = airF[0].process (presF[0].process (bodyF[0].process (mudF[0].process (xl))));
         xr = airF[1].process (presF[1].process (bodyF[1].process (mudF[1].process (xr))));
+        xl = brightLo[0].process (brightHi[0].process (xl));
+        xr = brightLo[1].process (brightHi[1].process (xr));
 
-        // 4) Saturación
+        // 5) Saturación
         if (gDrv > 0.0005f)
         {
             const float G      = 1.0f + gDrv * 8.0f;
@@ -177,9 +228,40 @@ void VocalChain::processChunk (float* l, float* r, int len, const VocalParams& p
         xl = dc[0].process (xl);
         xr = dc[1].process (xr);
 
-        // 5) De-esser (resta de banda alta dinámica)
+        // 6) Crisp: excitador de armónicos (banda alta saturada, tubo <-> transistor)
+        if (gCrisp > 0.0005f)
         {
-            const float bl = xl - deLp[0].process (xl);   // banda alta complementaria (fase ~0 arriba)
+            const float G = 6.0f;
+            const float bl = xl - exLp[0].process (xl);
+            const float br = xr - exLp[1].process (xr);
+
+            const float tubeL  = exTube[0].process (bl * G + 0.5f) - tanhBias;
+            const float tubeR  = exTube[1].process (br * G + 0.5f) - tanhBias;
+            const float transL = exTrans[0].process (bl * G);
+            const float transR = exTrans[1].process (br * G);
+
+            float el = lerpf (tubeL, transL, crispColorNow) * (1.0f / G);
+            float er = lerpf (tubeR, transR, crispColorNow) * (1.0f / G);
+            el = exLim[0].process (exHp[0].process (el));
+            er = exLim[1].process (exHp[1].process (er));
+
+            xl += el * gCrisp * 1.6f;
+            xr += er * gCrisp * 1.6f;
+        }
+
+        // 7) Smash: compresión paralela agresiva
+        if (gSmash > 0.0005f)
+        {
+            const float g = smashComp.process (std::max (std::fabs (xl), std::fabs (xr)));
+            const float dry = 1.0f - 0.25f * gSmash;
+            const float wet = 0.5f * gSmash * g;
+            xl *= dry + wet;
+            xr *= dry + wet;
+        }
+
+        // 8) De-esser (resta de banda alta dinámica)
+        {
+            const float bl = xl - deLp[0].process (xl);
             const float br = xr - deLp[1].process (xr);
             const float lvl = std::max (std::fabs (bl), std::fabs (br));
             const float c = lvl > deEnv ? deAtk : deRel;
@@ -195,7 +277,7 @@ void VocalChain::processChunk (float* l, float* r, int len, const VocalParams& p
             }
         }
 
-        // 6) Doubler estéreo (dos retardos modulados del mono)
+        // 9) Doubler estéreo (dos retardos modulados del mono)
         {
             const float mono = 0.5f * (xl + xr);
             lfoA += lfoIncA; if (lfoA >= 1.0f) lfoA -= 1.0f;
@@ -209,7 +291,7 @@ void VocalChain::processChunk (float* l, float* r, int len, const VocalParams& p
             xr += yB * gDbl * 0.75f;
         }
 
-        // 7) Ducking: nivel de la voz seca
+        // 10) Ducking: nivel de la voz seca
         const float vl = std::max (std::fabs (xl), std::fabs (xr));
         {
             const float c = vl > duckEnv ? duckAtk : duckRel;
@@ -218,11 +300,11 @@ void VocalChain::processChunk (float* l, float* r, int len, const VocalParams& p
         const float duckOver = clampf ((gainToDb (duckEnv) + 45.0f) / 30.0f, 0.0f, 1.0f);
         const float duckGain = 1.0f - gDuck * duckOver * 0.85f;
 
-        // 8) Delay
+        // 11) Delay
         float dyl = 0.0f, dyr = 0.0f;
         delay.process (xl, xr, fbNow, ping, dyl, dyr);
 
-        // 9) Reverb (entrada: voz + parte del delay, filtrada y con pre-delay)
+        // 12) Reverb (entrada: voz + parte del delay, filtrada y con pre-delay)
         float rin = 0.5f * (xl + xr) + 0.25f * gDly * (dyl + dyr);
         rin = rvHp.process (rin);
         const float preOut = pre.read (preSamp);
@@ -230,10 +312,10 @@ void VocalChain::processChunk (float* l, float* r, int len, const VocalParams& p
         float wl = 0.0f, wr = 0.0f;
         reverb.process (preOut, wl, wr);
 
-        float ol = xl + (dyl * gDly + wl * gRvb) * duckGain;
+        float ol  = xl + (dyl * gDly + wl * gRvb) * duckGain;
         float orr = xr + (dyr * gDly + wr * gRvb) * duckGain;
 
-        // 10) Salida
+        // 13) Salida
         ol  *= gOut;
         orr *= gOut;
         if (p.limiter) limiter.process (ol, orr);
@@ -242,6 +324,11 @@ void VocalChain::processChunk (float* l, float* r, int len, const VocalParams& p
         r[i] = orr;
         m.outPeak = std::max (m.outPeak, std::max (std::fabs (ol), std::fabs (orr)));
     }
+
+    m.alignMs   = align.getOffsetMs();
+    m.guideSeen = align.guideSeen();
+    m.detMidi   = tune.getDetectedMidi();
+    m.tgtMidi   = tune.getTargetMidi();
 
     // Protección: si algo se vuelve inestable, silencio y reinicio.
     if (! std::isfinite (l[len - 1]) || ! std::isfinite (r[len - 1]))
@@ -252,7 +339,8 @@ void VocalChain::processChunk (float* l, float* r, int len, const VocalParams& p
     }
 }
 
-BlockMeters VocalChain::process (float* left, float* right, int numSamples, const VocalParams& p)
+BlockMeters VocalChain::process (float* left, float* right, int numSamples, const VocalParams& p,
+                                 const float* guide)
 {
     BlockMeters m;
     int pos = 0;
@@ -260,7 +348,7 @@ BlockMeters VocalChain::process (float* left, float* right, int numSamples, cons
     {
         const int len = std::min (kChunk, numSamples - pos);
         updateChunk (p);
-        processChunk (left + pos, right + pos, len, p, m);
+        processChunk (left + pos, right + pos, guide != nullptr ? guide + pos : nullptr, len, p, m);
         pos += len;
     }
     return m;
